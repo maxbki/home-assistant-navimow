@@ -37,6 +37,7 @@ from custom_components.navimow.const import (
     TOKEN_URL,
 )
 from custom_components.navimow.coordinator import MQTT_LOCATION_MAX_AGE
+from custom_components.navimow.diagnostics import async_get_config_entry_diagnostics
 
 from .conftest import (
     COMMAND_URL,
@@ -156,6 +157,9 @@ async def test_missing_access_token_starts_reauth(
         ("isRunning", LawnMowerActivity.MOWING),
         ("isPaused", LawnMowerActivity.PAUSED),
         ("isDocking", LawnMowerActivity.RETURNING),
+        ("isDocked", LawnMowerActivity.DOCKED),
+        ("isIdel", getattr(LawnMowerActivity, "IDLE", STATE_UNKNOWN)),
+        ("isIdle", getattr(LawnMowerActivity, "IDLE", STATE_UNKNOWN)),
         ("isLifted", LawnMowerActivity.ERROR),
         ("somethingNew", STATE_UNKNOWN),
     ],
@@ -166,6 +170,31 @@ async def test_activity_mapping(
     _mock_api(aioclient_mock, {**STATUS, "vehicleState": raw_state})
     await _setup(hass, config_entry)
     assert hass.states.get(MOWER).state == expected
+
+
+async def test_diagnostics_redact_legacy_mqtt_credentials(
+    hass: HomeAssistant, aioclient_mock, config_entry, mock_mqtt
+) -> None:
+    legacy_mqtt = {
+        "cached_mqtt_password": "legacy-password",
+        "cached_mqtt_url": "/mqtt/device-account",
+        "cached_mqtt_username": "device-account",
+        "mqtt_password": "mqtt-password",
+        "mqtt_username": "mqtt-user",
+    }
+    entry = MockConfigEntry(
+        domain=config_entry.domain,
+        title=config_entry.title,
+        data={**config_entry.data, **legacy_mqtt},
+    )
+    _mock_api(aioclient_mock, {**STATUS, "vehicleState": "isIdel"})
+    await _setup(hass, entry)
+
+    diagnostics = await async_get_config_entry_diagnostics(hass, entry)
+
+    for key in legacy_mqtt:
+        assert diagnostics["entry_data"][key] == "**REDACTED**"
+    assert diagnostics["status"][DEVICE["id"]]["vehicleState"] == "isIdel"
 
 
 @pytest.mark.parametrize("status", [{"vehicleState": "Offline"}, {"online": False}])

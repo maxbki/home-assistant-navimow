@@ -19,12 +19,13 @@ from .entity import NavimowEntity
 
 _LOGGER = logging.getLogger(__name__)
 
-# Home Assistant has no "idle" activity: idle and self-checking mowers are
-# reported as docked. Offline mowers make the entity unavailable instead.
+# Home Assistant Core before 2026.10 has no idle activity. Report an unknown
+# activity on those versions when Navimow reports the mower stopped off-dock.
+IDLE_ACTIVITY = getattr(LawnMowerActivity, "IDLE", None)
 RAW_STATE_TO_ACTIVITY = {
     "isDocked": LawnMowerActivity.DOCKED,
-    "isIdel": LawnMowerActivity.DOCKED,
-    "isIdle": LawnMowerActivity.DOCKED,
+    "isIdel": IDLE_ACTIVITY,
+    "isIdle": IDLE_ACTIVITY,
     "Self-Checking": LawnMowerActivity.DOCKED,
     "Self-checking": LawnMowerActivity.DOCKED,
     "isMapping": LawnMowerActivity.MOWING,
@@ -62,7 +63,7 @@ class NavimowLawnMower(NavimowEntity, LawnMowerEntity):
         if raw_state is None:
             return None
         activity = RAW_STATE_TO_ACTIVITY.get(raw_state)
-        if activity is None:
+        if raw_state not in RAW_STATE_TO_ACTIVITY:
             _LOGGER.debug("Unknown Navimow vehicleState '%s'", raw_state)
         return activity
 
