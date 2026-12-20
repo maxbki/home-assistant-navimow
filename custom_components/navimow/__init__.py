@@ -60,6 +60,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: NavimowConfigEntry) -> b
             api,
             coordinator.device_ids,
             coordinator.async_handle_mqtt_message,
+            disconnected_callback=coordinator.async_handle_mqtt_disconnect,
         )
         entry.async_on_unload(mqtt_client.async_stop)
         entry.async_create_background_task(

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
+from unittest.mock import patch
 
 import aiohttp
 import pytest
@@ -35,6 +36,7 @@ from custom_components.navimow.const import (
     CONF_REFRESH_TOKEN,
     TOKEN_URL,
 )
+from custom_components.navimow.coordinator import MQTT_LOCATION_MAX_AGE
 
 from .conftest import (
     COMMAND_URL,
@@ -318,6 +320,53 @@ async def test_location_survives_poll_and_does_not_delay_it(
 
     assert aioclient_mock.call_count > polls
     assert hass.states.get(TRACKER).attributes["local_x"] == 33
+
+
+async def test_mqtt_disconnect_clears_location_until_fresh_message(
+    hass: HomeAssistant, aioclient_mock, config_entry, mock_mqtt
+) -> None:
+    _mock_api(aioclient_mock, {**STATUS, "vehicleState": "isRunning"})
+    await _setup(hass, config_entry)
+    coordinator = config_entry.runtime_data
+    coordinator.async_handle_mqtt_message(LOCATION_TOPIC, _pose(10, 0))
+    await hass.async_block_till_done()
+    assert hass.states.get(TRACKER).attributes["local_x"] == 10
+
+    on_disconnect = mock_mqtt.call_args.kwargs["disconnected_callback"]
+    on_disconnect()
+    await hass.async_block_till_done()
+    assert "local_x" not in hass.states.get(TRACKER).attributes
+    assert hass.states.get(CONNECTIVITY).state == "on"
+
+    coordinator.async_handle_mqtt_message(LOCATION_TOPIC, _pose(20, 0))
+    await hass.async_block_till_done()
+    assert hass.states.get(TRACKER).attributes["local_x"] == 20
+
+
+async def test_fresh_pose_does_not_keep_stale_progress(
+    hass: HomeAssistant, aioclient_mock, config_entry, mock_mqtt
+) -> None:
+    _mock_api(aioclient_mock, {**STATUS, "vehicleState": "isRunning"})
+    await _setup(hass, config_entry)
+    coordinator = config_entry.runtime_data
+    progress = "sensor.my_mower_mowing_progress"
+
+    with patch("custom_components.navimow.coordinator.monotonic", return_value=0):
+        coordinator.async_handle_mqtt_message(
+            LOCATION_TOPIC, [{"type": 2, "currentMowProgress": 5000}]
+        )
+    await hass.async_block_till_done()
+    assert float(hass.states.get(progress).state) == 50
+
+    with patch(
+        "custom_components.navimow.coordinator.monotonic", return_value=MQTT_LOCATION_MAX_AGE
+    ):
+        coordinator.async_handle_mqtt_message(LOCATION_TOPIC, _pose(10, 0))
+        await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    assert hass.states.get(progress).state == STATE_UNKNOWN
+    assert hass.states.get(TRACKER).attributes["local_x"] == 10
 
 
 async def test_mowing_zone_and_progress_sensors(

@@ -36,10 +36,15 @@ def paho_clients():
         yield clients, start, close
 
 
-async def _started_client(hass: HomeAssistant, api, callback=None) -> NavimowMqttClient:
+async def _started_client(
+    hass: HomeAssistant, api, callback=None, *, disconnected_callback=None
+) -> NavimowMqttClient:
     entry = MockConfigEntry(domain=DOMAIN)
     entry.add_to_hass(hass)
-    client = NavimowMqttClient(hass, entry, api, ["dev1"], callback or Mock())
+    client = NavimowMqttClient(
+        hass, entry, api, ["dev1"], callback or Mock(),
+        disconnected_callback=disconnected_callback,
+    )
     await client.async_start()
     return client
 
@@ -84,6 +89,50 @@ async def test_refused_connection_reconnects(hass: HomeAssistant, api, paho_clie
 
     assert start.call_count == 2
     clients[0].subscribe.assert_not_called()
+    await mqtt_client.async_stop()
+
+
+async def test_disconnect_during_reconnect_closes_replacement(
+    hass: HomeAssistant, api, paho_clients
+) -> None:
+    clients, start, close = paho_clients
+    mqtt_client = await _started_client(hass, api)
+    connect = mqtt_client._async_connect
+
+    async def connect_and_drop_once():
+        client = await connect()
+        if client is clients[1]:
+            mqtt_client._async_schedule_reconnect(client)
+        return client
+
+    with patch.object(mqtt_client, "_async_connect", side_effect=connect_and_drop_once):
+        mqtt_client._async_schedule_reconnect(clients[0])
+        await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert start.call_count == 3
+    assert close.call_args_list == [call(clients[0]), call(clients[1])]
+    assert mqtt_client._client is clients[2]
+    await mqtt_client.async_stop()
+
+
+async def test_disconnected_client_cannot_restore_stale_data(
+    hass: HomeAssistant, api, paho_clients
+) -> None:
+    clients, _, _ = paho_clients
+    message = Mock()
+    disconnected = Mock()
+    mqtt_client = await _started_client(hass, api, message, disconnected_callback=disconnected)
+    mqtt_client._on_disconnect(clients[0], None, None, _rc(), None)
+    mqtt_client._on_disconnect(clients[0], None, None, _rc(), None)
+    payload = MagicMock(topic="location", payload=b"[]")
+    mqtt_client._on_message(clients[0], None, payload)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    disconnected.assert_called_once_with()
+    message.assert_not_called()
+
+    mqtt_client._on_message(clients[1], None, payload)
+    await hass.async_block_till_done()
+    message.assert_called_once_with(payload.topic, [])
     await mqtt_client.async_stop()
 
 

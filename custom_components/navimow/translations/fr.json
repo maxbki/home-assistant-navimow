@@ -1,0 +1,75 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Configurer Navimow",
+        "description": "Saisissez un nom pour identifier ce compte Navimow.",
+        "data": {
+          "account_name": "Nom du compte"
+        }
+      },
+      "auth": {
+        "title": "Associer le compte Navimow",
+        "description": "Connectez-vous à votre compte Segway Navimow dans la fenêtre qui s’ouvre. Home Assistant poursuivra automatiquement la configuration après la connexion."
+      },
+      "reauth_confirm": {
+        "title": "Reconnecter le compte Navimow",
+        "description": "La session Navimow a expiré. Reconnectez-vous pour rétablir la connexion."
+      },
+      "dock": {
+        "title": "Position de la station de charge",
+        "description": "Le robot indique sa position en mètres par rapport à la station de charge. Pour l’afficher sur la carte, placez le repère sur la station et réglez la rotation de la carte.\n\nÀ 0°, la carte du robot est orientée vers le nord. Si le tracé est décalé par rapport à la pelouse, ajustez la rotation dans les options de l’intégration. Les valeurs positives font tourner le tracé dans le sens horaire.",
+        "data": {
+          "dock_location": "Emplacement de la station",
+          "map_rotation": "Rotation de la carte"
+        },
+        "data_description": {
+          "dock_location": "Position GPS de la station de charge.",
+          "map_rotation": "Rotation dans le sens horaire, en degrés, pour aligner la carte du robot sur le nord."
+        }
+      }
+    },
+    "abort": {
+      "already_configured": "Ce compte Navimow est déjà configuré.",
+      "auth_failed": "L’authentification a échoué. Impossible de récupérer le jeton.",
+      "cannot_connect": "Impossible de se connecter aux serveurs Navimow.",
+      "no_url": "Impossible de déterminer l’URL de retour de Home Assistant. Configurez-la dans Paramètres → Système → Réseau.",
+      "reauth_successful": "Le compte Navimow est de nouveau connecté.",
+      "wrong_account": "Le compte Navimow utilisé est différent de celui qui est configuré."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "error": {
+        "name": "Erreur"
+      },
+      "mowing_zone": {
+        "name": "Zone de tonte"
+      },
+      "mowing_progress": {
+        "name": "Progression de la tonte"
+      }
+    },
+    "device_tracker": {
+      "position": {
+        "name": "Position"
+      }
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Position du robot sur la carte",
+        "description": "Ajustez l’emplacement de la station de charge et la rotation de la carte. Les valeurs positives font tourner le tracé autour de la station dans le sens horaire.",
+        "data": {
+          "dock_location": "Emplacement de la station",
+          "map_rotation": "Rotation de la carte"
+        },
+        "data_description": {
+          "dock_location": "Position GPS de la station de charge.",
+          "map_rotation": "Rotation dans le sens horaire, en degrés, pour aligner la carte du robot sur le nord."
+        }
+      }
+    }
+  }
+}

@@ -44,12 +44,15 @@ class NavimowMqttClient:
         api: NavimowApiClient,
         device_ids: list[str],
         message_callback: Callable[[str, Any], None],
+        *,
+        disconnected_callback: Callable[[], None] | None = None,
     ) -> None:
         self._hass = hass
         self._entry = entry
         self._api = api
         self._device_ids = device_ids
         self._message_callback = message_callback
+        self._disconnected_callback = disconnected_callback
         self._client: mqtt.Client | None = None
         self._reconnect_task: asyncio.Task | None = None
         self._failures = 0
@@ -73,23 +76,26 @@ class NavimowMqttClient:
         if client:
             await self._hass.async_add_executor_job(_close_client, client)
 
-    async def _async_connect(self) -> None:
+    async def _async_connect(self) -> mqtt.Client | None:
         mqtt_info = await self._api.async_get_mqtt_info()
         token = await self._api.async_get_access_token()
         client, hostname = await self._hass.async_add_executor_job(
             self._create_client, mqtt_info, token
         )
         if self._stopping:
-            return
+            return None
         # Set before starting the network loop so callbacks recognize the client
         self._client = client
         try:
             await self._hass.async_add_executor_job(_start_client, client, hostname)
         except Exception:
             self._client = None
+            await self._hass.async_add_executor_job(_close_client, client)
             raise
         if self._stopping:
             await self._hass.async_add_executor_job(_close_client, client)
+            return None
+        return client
 
     def _create_client(
         self, mqtt_info: dict[str, Any], token: str
@@ -127,7 +133,7 @@ class NavimowMqttClient:
             self._hass.loop.call_soon_threadsafe(self._async_schedule_reconnect, client)
             return
         _LOGGER.info("Navimow MQTT connected")
-        self._failures = 0
+        self._hass.loop.call_soon_threadsafe(self._async_reset_failures, client)
         for device_id in self._device_ids:
             for channel in TOPIC_CHANNELS:
                 client.subscribe(f"/downlink/vehicle/{device_id}/realtimeDate/{channel}")
@@ -146,8 +152,18 @@ class NavimowMqttClient:
             return
         if isinstance(payload, dict | list):
             self._hass.loop.call_soon_threadsafe(
-                self._message_callback, msg.topic, payload
+                self._async_deliver_message, client, msg.topic, payload
             )
+
+    @callback
+    def _async_reset_failures(self, client: mqtt.Client) -> None:
+        if client is self._client:
+            self._failures = 0
+
+    @callback
+    def _async_deliver_message(self, client: mqtt.Client, topic: str, payload: Any) -> None:
+        if client is self._client:
+            self._message_callback(topic, payload)
 
     @callback
     def _async_schedule_reconnect(self, client: mqtt.Client | None) -> None:
@@ -156,6 +172,8 @@ class NavimowMqttClient:
             # Stale callback from a client that has already been replaced
             return
         self._client = None
+        if client is not None and self._disconnected_callback is not None:
+            self._disconnected_callback()
         if self._reconnect_task and not self._reconnect_task.done():
             return
         self._reconnect_task = self._entry.async_create_background_task(
@@ -170,7 +188,7 @@ class NavimowMqttClient:
             _LOGGER.debug("Reconnecting to Navimow MQTT in %ss", delay)
             await asyncio.sleep(delay)
             try:
-                await self._async_connect()
+                client = await self._async_connect()
             except Exception as err:  # noqa: BLE001 - paho raises many error types
                 self._failures += 1
                 _LOGGER.warning("Navimow MQTT reconnection failed: %s", err)
@@ -179,6 +197,8 @@ class NavimowMqttClient:
             # without spawning a new task: in that case keep trying
             if self._client is not None:
                 return
+            if client is not None:
+                await self._hass.async_add_executor_job(_close_client, client)
 
 
 def _start_client(client: mqtt.Client, hostname: str) -> None:

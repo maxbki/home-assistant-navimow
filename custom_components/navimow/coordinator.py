@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+from time import monotonic
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
@@ -19,6 +20,7 @@ type NavimowConfigEntry = ConfigEntry[NavimowDataUpdateCoordinator]
 MQTT_ERROR_EVENTS = {"Error", "error", "isLifted", "stuck"}
 MQTT_RECOVERY_EVENTS = {"errorRecovery", "clear"}
 MQTT_STATE_KEYS = ("battery", "timestamp", "signal_strength")
+MQTT_LOCATION_MAX_AGE = 60
 
 
 class NavimowDataUpdateCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
@@ -46,8 +48,10 @@ class NavimowDataUpdateCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any
         # Data from the MQTT location channel, kept apart from the REST status
         # because each poll replaces the whole status
         self.locations: dict[str, dict[str, Any]] = {}
+        self._location_updated_at: dict[str, dict[str, float]] = {}
 
     async def _async_update_data(self) -> dict[str, dict[str, Any]]:
+        self._async_expire_locations()
         try:
             data = await self.api.async_get_vehicles_status(self.device_ids)
         except NavimowAuthError as err:
@@ -67,6 +71,28 @@ class NavimowDataUpdateCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any
             ):
                 status["error_code"] = error_code
         return data
+
+    @callback
+    def async_handle_mqtt_disconnect(self) -> None:
+        """Clear location data that cannot be refreshed while MQTT is down."""
+        if self.locations:
+            self.locations.clear()
+            self._location_updated_at.clear()
+            self.async_update_listeners()
+
+    @callback
+    def _async_expire_locations(self) -> None:
+        """Drop fields that have not been refreshed even if the broker is connected."""
+        cutoff = monotonic() - MQTT_LOCATION_MAX_AGE
+        for device_id, updated_at in list(self._location_updated_at.items()):
+            location = self.locations[device_id]
+            for key, received_at in list(updated_at.items()):
+                if received_at <= cutoff:
+                    del updated_at[key]
+                    del location[key]
+            if not updated_at:
+                del self._location_updated_at[device_id]
+                del self.locations[device_id]
 
     @callback
     def async_handle_mqtt_message(self, topic: str, payload: Any) -> None:
@@ -127,8 +153,7 @@ class NavimowDataUpdateCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any
         """Decode the location channel: a JSON array of items keyed by type."""
         if device_id not in self.device_ids or not isinstance(payload, list):
             return
-        previous = self.locations.get(device_id, {})
-        location = dict(previous)
+        updates: dict[str, Any] = {}
         for item in payload:
             if not isinstance(item, dict):
                 continue
@@ -136,22 +161,29 @@ class NavimowDataUpdateCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any
             if item_type == 1:
                 # Pose: meters from the dock on the mower's map, heading in radians
                 try:
-                    location["x"] = float(item["postureX"])
-                    location["y"] = float(item["postureY"])
-                    location["theta"] = float(item.get("postureTheta", 0))
+                    x = float(item["postureX"])
+                    y = float(item["postureY"])
+                    theta = float(item.get("postureTheta", 0))
                 except (KeyError, TypeError, ValueError):
                     continue
+                updates.update(x=x, y=y, theta=theta)
             elif item_type == 2:
                 # Mowing progress (0-10000) and zone the mower is in
                 if "currentMowProgress" in item:
-                    location["progress"] = item["currentMowProgress"]
+                    updates["progress"] = item["currentMowProgress"]
                 if "currentMowBoundary" in item:
-                    location["zone"] = item["currentMowBoundary"]
+                    updates["zone"] = item["currentMowBoundary"]
             elif item_type == 3:
                 # Zones requested at mow start, absent when mowing everything
-                location["target_zones"] = item.get("partitionIds")
+                updates["target_zones"] = item.get("partitionIds")
             elif item_type == 4:
-                location["task_delay"] = item.get("taskDelay")
+                updates["task_delay"] = item.get("taskDelay")
+        if not updates:
+            return
+        now = monotonic()
+        self._location_updated_at.setdefault(device_id, {}).update(dict.fromkeys(updates, now))
+        previous = self.locations.get(device_id, {})
+        location = {**previous, **updates}
         if location != previous:
             self.locations[device_id] = location
             self.async_update_listeners()

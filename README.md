@@ -156,12 +156,16 @@ Until the first position arrives, a docked mower is shown at the dock.
 
 ## 🧪 Development
 
+Run the unit tests on Linux or WSL with Python 3.13.18, as in CI.
+
 ```bash
-pip install -r requirements_test.txt
-pytest
+python3.13 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements_test.txt
+python -m pytest
 ```
 
-The Home Assistant test harness does not install on native Windows: use WSL or Linux.
+`requirements_test.txt` uses the versions in `constraints_test.txt`. Rerun the suite when updating the constraints. The Home Assistant test harness does not install on native Windows.
 
 ### Live tests
 
