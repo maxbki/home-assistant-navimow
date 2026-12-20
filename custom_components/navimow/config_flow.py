@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 import secrets
 from collections.abc import Mapping
+from time import monotonic
 from typing import Any
 
 import voluptuous as vol
@@ -55,8 +56,11 @@ _LOGGER = logging.getLogger(__name__)
 CONF_ACCOUNT_NAME = "account_name"
 CONF_DOCK_LOCATION = "dock_location"
 
-# OAuth state -> flow_id of the flows waiting for the redirect
-DATA_PENDING_FLOWS: HassKey[dict[str, str]] = HassKey(f"{DOMAIN}_pending_flows")
+OAUTH_STATE_TTL = 600
+# OAuth state -> (flow ID, monotonic deadline)
+DATA_PENDING_FLOWS: HassKey[dict[str, tuple[str, float]]] = HassKey(
+    f"{DOMAIN}_pending_flows"
+)
 DATA_VIEW_REGISTERED: HassKey[bool] = HassKey(f"{DOMAIN}_view_registered")
 
 HTML_PAGE = """<html>
@@ -77,6 +81,7 @@ def _html_response(success: bool, message: str) -> web.Response:
         ),
         content_type="text/html",
         status=200 if success else 400,
+        headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
     )
 
 
@@ -90,29 +95,28 @@ class NavimowCallbackView(HomeAssistantView):
     async def get(self, request: web.Request) -> web.Response:
         """Handle GET request from Navimow OAuth redirect."""
         hass = request.app[KEY_HASS]
-        code = request.query.get("code")
-        state = request.query.get("state")
-        if state == "null":
-            # Sent by the login page when the authorize URL had no state
-            state = None
+        codes = request.query.getall("code", [])
+        states = request.query.getall("state", [])
+        if (
+            len(codes) != 1 or not codes[0].strip() or len(states) != 1 or not states[0]
+        ):
+            return _html_response(False, "Incomplete Navimow response. Please start again.")
+
         pending = hass.data.get(DATA_PENDING_FLOWS, {})
-
-        flow_id = None
-        if state:
-            flow_id = pending.pop(state, None)
-        elif len(pending) == 1:
-            # The login page may not echo `state` back: in that case accept the
-            # code only if exactly one flow is waiting for it.
-            _, flow_id = pending.popitem()
-
-        if not code or not flow_id:
+        flow = pending.pop(states[0], None)
+        if flow is None:
             return _html_response(
                 False, "No matching Navimow setup in progress. Please start it again."
+            )
+        flow_id, deadline = flow
+        if monotonic() >= deadline:
+            return _html_response(
+                False, "The Navimow setup has expired. Please start it again."
             )
 
         try:
             await hass.config_entries.flow.async_configure(
-                flow_id=flow_id, user_input={"code": code}
+                flow_id=flow_id, user_input={"code": codes[0]}
             )
         except UnknownFlow:
             return _html_response(
@@ -232,9 +236,15 @@ class NavimowConfigFlow(ConfigFlow, domain=DOMAIN):
             return self.async_abort(reason="no_url")
 
         self._redirect_uri = f"{ha_url}{CALLBACK_PATH}"
+        self.async_remove()
         self._state = secrets.token_urlsafe(16)
         _async_register_callback_view(self.hass)
-        self.hass.data.setdefault(DATA_PENDING_FLOWS, {})[self._state] = self.flow_id
+        pending = self.hass.data.setdefault(DATA_PENDING_FLOWS, {})
+        now = monotonic()
+        for state, (_, deadline) in list(pending.items()):
+            if now >= deadline:
+                pending.pop(state)
+        pending[self._state] = (self.flow_id, now + OAUTH_STATE_TTL)
 
         return self.async_external_step(
             step_id="auth", url=build_authorize_url(self._redirect_uri, self._state)

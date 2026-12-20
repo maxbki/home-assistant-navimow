@@ -23,6 +23,10 @@ PLATFORMS = [
 
 async def async_setup_entry(hass: HomeAssistant, entry: NavimowConfigEntry) -> bool:
     """Set up integration from config entry."""
+    access_token = entry.data.get(CONF_ACCESS_TOKEN)
+    if not isinstance(access_token, str) or not access_token.strip():
+        raise ConfigEntryAuthFailed("Navimow access token is missing")
+
 
     @callback
     def _async_save_tokens(token_data: dict[str, Any]) -> None:
@@ -30,7 +34,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: NavimowConfigEntry) -> b
 
     api = NavimowApiClient(
         async_get_clientsession(hass),
-        entry.data[CONF_ACCESS_TOKEN],
+        access_token,
         entry.data.get(CONF_REFRESH_TOKEN),
         entry.data.get(CONF_EXPIRES_AT, 0),
         _async_save_tokens,

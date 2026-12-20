@@ -75,14 +75,10 @@ async def async_request_token(
     except (aiohttp.ClientError, TimeoutError, ValueError) as err:
         raise NavimowConnectionError(f"Token request failed: {err}") from err
 
-    if not isinstance(token_data, dict) or "access_token" not in token_data:
-        # Only log the error fields: the body may echo credentials back
-        reason = ""
-        if isinstance(token_data, dict):
-            reason = token_data.get("error") or token_data.get("desc") or ""
-        raise NavimowAuthError(
-            f"Token request rejected (HTTP {response.status}) {reason}".strip()
-        )
+    access_token = token_data.get("access_token") if isinstance(token_data, dict) else None
+    if response.status >= 400 or not isinstance(access_token, str) or not access_token.strip():
+        # The response may echo credentials in either data or error fields.
+        raise NavimowAuthError(f"Token request rejected (HTTP {response.status})")
     return token_data
 
 
