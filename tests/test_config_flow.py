@@ -13,6 +13,7 @@ from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 from yarl import URL
 
+from custom_components.navimow.config_flow import OAUTH_STATE_TTL
 from custom_components.navimow.const import (
     CONF_ACCESS_TOKEN,
     CONF_DOCK_LATITUDE,
@@ -89,18 +90,47 @@ async def test_full_flow(hass: HomeAssistant, hass_client_no_auth, mock_oauth) -
     assert token_request["redirect_uri"] == REDIRECT_URI
 
 
-@pytest.mark.parametrize("state_param", ["", "&state=null"])
-async def test_callback_without_state_single_flow(
-    hass: HomeAssistant, hass_client_no_auth, mock_oauth, state_param
+@pytest.mark.parametrize("invalid_param", ["state", "null_state", "code", "duplicate_state"])
+async def test_incomplete_callback_does_not_consume_state(
+    hass: HomeAssistant, hass_client_no_auth, mock_oauth, invalid_param
 ) -> None:
-    """The login page might not echo state back, or send the string "null"."""
     result = await _start_user_flow(hass)
     client = await hass_client_no_auth()
-    resp = await client.get(f"/api/navimow/callback?code=the-code{state_param}")
+    state = URL(result["url"]).query["state"]
+    invalid_queries = {
+        "state": "code=the-code",
+        "null_state": "code=the-code&state=null",
+        "code": f"state={state}",
+        "duplicate_state": f"code=the-code&state={state}&state={state}",
+    }
+    resp = await client.get(f"/api/navimow/callback?{invalid_queries[invalid_param]}")
+    assert resp.status == 400
+    assert not mock_oauth.mock_calls
+
+    resp = await client.get(f"/api/navimow/callback?code=the-code&state={state}")
     assert resp.status == 200
+    assert resp.headers["Cache-Control"] == "no-store"
+    assert resp.headers["Referrer-Policy"] == "no-referrer"
+
+    replay = await client.get(f"/api/navimow/callback?code=the-code&state={state}")
+    assert replay.status == 400
 
     result = await hass.config_entries.flow.async_configure(result["flow_id"])
     assert result["step_id"] == "dock"
+
+
+async def test_callback_rejects_expired_state(
+    hass: HomeAssistant, hass_client_no_auth, mock_oauth
+) -> None:
+    with patch("custom_components.navimow.config_flow.monotonic", return_value=0):
+        result = await _start_user_flow(hass)
+    state = URL(result["url"]).query["state"]
+    client = await hass_client_no_auth()
+    with patch("custom_components.navimow.config_flow.monotonic", return_value=OAUTH_STATE_TTL):
+        resp = await client.get(f"/api/navimow/callback?code=the-code&state={state}")
+    assert resp.status == 400
+    assert "expired" in await resp.text()
+    assert not mock_oauth.mock_calls
 
 
 async def test_callback_rejects_unknown_state(
@@ -122,7 +152,8 @@ async def test_second_flow_gets_its_own_code(
     second = await _start_user_flow(hass)
 
     client = await hass_client_no_auth()
-    resp = await client.get("/api/navimow/callback?code=the-code")
+    state = URL(second["url"]).query["state"]
+    resp = await client.get(f"/api/navimow/callback?code=the-code&state={state}")
     assert resp.status == 200
     result = await hass.config_entries.flow.async_configure(second["flow_id"])
     assert result["step_id"] == "dock"

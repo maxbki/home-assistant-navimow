@@ -135,6 +135,19 @@ async def test_rejected_refresh_token_starts_reauth(
     assert [f["context"]["source"] for f in flows] == [SOURCE_REAUTH]
 
 
+@pytest.mark.parametrize("data", [{}, {CONF_ACCESS_TOKEN: ""}])
+async def test_missing_access_token_starts_reauth(
+    hass: HomeAssistant, aioclient_mock, config_entry, data
+) -> None:
+    entry = MockConfigEntry(domain=config_entry.domain, title=config_entry.title, data=data)
+    await _setup(hass, entry)
+
+    assert entry.state is ConfigEntryState.SETUP_ERROR
+    flows = hass.config_entries.flow.async_progress()
+    assert [f["context"]["source"] for f in flows] == [SOURCE_REAUTH]
+    assert aioclient_mock.mock_calls == []
+
+
 @pytest.mark.parametrize(
     ("raw_state", "expected"),
     [
